@@ -8,6 +8,7 @@
 [![Rust][badge-rust]](https://www.rust-lang.org/)
 [![Status](https://img.shields.io/badge/STATUS-BETA%20RELEASE-F07B05?style=for-the-badge)](../../releases)
 [![Elite Dangerous][badge-ed]](https://www.elitedangerous.com/)
+[![Patreon][badge-patreon]](https://patreon.com/k_dutch)
 
 > [!IMPORTANT]
 > ## BETA RELEASE
