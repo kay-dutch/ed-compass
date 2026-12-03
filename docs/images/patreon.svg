@@ -4,7 +4,7 @@
     /* Rings like a bell every 30 seconds: swings from its crown, each arc
        smaller than the last, then hangs still. Still for anyone who asked
        their system for less motion. */
-    .bell { transform-origin: 14px 7px; animation: ring 30s ease-in-out 1s infinite; }
+    .bell { transform-origin: 14px 7px; animation: ring 20s ease-in-out 1s infinite; }
     @keyframes ring {
       0%       { transform: rotate(0); }
       .6%      { transform: rotate(14deg); }
