@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.5 — beta
+
+* Mute frequency bands by dragging on the waterfall.
+* Bugfixes.
+
 ## v0.6.4 — beta
 
 * Settings are remembered between launches.

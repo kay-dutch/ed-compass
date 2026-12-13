@@ -358,8 +358,10 @@ Microphone (default)                      {0.0.1.00000000}.{...}
   `program:<executable>`, so it means the same thing next session.
 - **Microphone** — pick a capture entry. Useful for testing, not for the hunt.
 
-Switching devices in the UI restarts capture and persists the choice back to
-`config.toml`. Nothing else in the config is written back.
+Switching devices in the UI restarts capture. The choice is saved to
+`config.toml`, along with the other choices made in the window: the checkboxes
+and muted bands. If the chosen output is not connected at startup, the default
+output is used until it is, and the window says so.
 
 ## Direction finding (secondary, on by default)
 
@@ -435,8 +437,12 @@ height above 6 kHz where there is nothing to see. Brighter is louder.
 Detected events are outlined: **yellow** for detected, **green** for detected and
 written to disk.
 
-**Drag vertically on the waterfall to mute a frequency band.** Muted bands are
-excluded from detection and listed under the channel meters.
+**Drag up or down on the waterfall to mute a frequency band.** The band is
+outlined while you drag and shaded once muted. Muted bands are excluded from
+detection, listed under the channel meters with a **clear** button, and
+remembered between launches in `muted-bands.toml` beside `config.toml`. That
+file can be edited by hand with ED-Compass closed; an entry that is not a
+range is skipped.
 
 ### The compass
 

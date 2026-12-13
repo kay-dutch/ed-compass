@@ -171,6 +171,20 @@ pub struct AnalysisSnapshot {
     pub structure_tile: (usize, usize),
 }
 
+/// Which bins fall inside a muted band.
+fn muted_mask(
+    bands: &[crate::config::IgnoreBand],
+    geometry: FrameGeometry,
+    bins: usize,
+) -> Vec<bool> {
+    (0..bins)
+        .map(|bin| {
+            let hz = geometry.bin_hz(bin);
+            bands.iter().any(|b| b.contains(hz))
+        })
+        .collect()
+}
+
 pub struct AnalysisEngine {
     cfg: Config,
     format: StreamFormat,
@@ -184,6 +198,11 @@ pub struct AnalysisEngine {
     mono_db: Vec<f32>,
 
     detector: NoveltyDetector,
+    /// Bins inside a band the user has muted, for the detectors that pick a
+    /// peak bin themselves. The novelty detector keeps its own mask, which
+    /// also carries the detection band; keying and morse must not inherit
+    /// that band, only the muting.
+    muted_bins: Vec<bool>,
     waterfall: SpectrogramHistory,
     /// The same spectrogram with each bin's learned background subtracted.
     ///
@@ -372,6 +391,7 @@ impl AnalysisEngine {
             mono_powers: vec![0.0; bins],
             mono_db: vec![0.0; bins],
             detector: NoveltyDetector::new(geometry, &cfg),
+            muted_bins: muted_mask(&cfg.ignore_bands, geometry, bins),
             waterfall: SpectrogramHistory::new(bins, waterfall_frames, DbRange::default()),
             excess_waterfall: SpectrogramHistory::new(
                 bins,
@@ -568,6 +588,7 @@ impl AnalysisEngine {
     /// estimate — muting a band mid-session must not restart the warm-up.
     pub fn set_ignore_bands(&mut self, bands: &[crate::config::IgnoreBand]) {
         self.detector.set_ignore_bands(bands);
+        self.muted_bins = muted_mask(bands, self.geometry, self.mono_db.len());
     }
 
     /// Turn the primary detectors on or off without disturbing the background
@@ -762,7 +783,7 @@ impl AnalysisEngine {
         // sits below `detect_min_hz`, where the background model is not applied,
         // and the detector learns its own floor for exactly that band.
         if let Some(morse) = self.morse.as_mut() {
-            morse.push(&self.mono_db);
+            morse.push(&self.mono_db, &self.muted_bins);
         }
 
         if self.keying.is_some() {
@@ -776,6 +797,9 @@ impl AnalysisEngine {
             let mut peak = f32::NEG_INFINITY;
             let mut above_background = false;
             for (bin, &value) in excess.iter().enumerate() {
+                if self.muted_bins[bin] {
+                    continue;
+                }
                 if value.is_finite() && value >= threshold && value > peak {
                     peak = value;
                     peak_bin = bin;
@@ -1761,6 +1785,31 @@ mod tests {
             "symbol rate {} vs {}",
             k.symbol_rate_hz,
             1.0 / TIGHTBEAM_SYMBOL_SECONDS
+        );
+    }
+
+    /// Muting is a promise about every detector, not only the anomaly one: a
+    /// band dragged out on the waterfall must not light the transmission lamp.
+    #[test]
+    fn a_muted_band_silences_keying_as_well() {
+        let f = format(2, MASK_STEREO);
+        let mut cfg = fast_config();
+        cfg.min_event_seconds = 0.2;
+        let mut engine = AnalysisEngine::new(cfg, f.clone());
+        engine.set_ignore_bands(&[crate::config::IgnoreBand {
+            low_hz: TIGHTBEAM_TONES_HZ[0] - 200.0,
+            high_hz: TIGHTBEAM_TONES_HZ[1] + 200.0,
+        }]);
+
+        let mut quiet = SyntheticSource::new(TestSignal::Silence, f.clone(), 0.0);
+        feed(&mut engine, &mut quiet, 15.0);
+        let mut beam = SyntheticSource::new(TestSignal::Tightbeam, f, 0.0);
+        feed(&mut engine, &mut beam, 25.0);
+
+        assert!(
+            engine.keying().is_none_or(|k| !k.is_present(0.5)),
+            "keying reported from inside a muted band: {:?}",
+            engine.keying()
         );
     }
 

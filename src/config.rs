@@ -55,6 +55,23 @@ impl IgnoreBand {
 ///    a number someone chose.
 pub const OVERLAY_LAYOUT_REVISION: u32 = 9;
 
+/// Write a whole file, atomically.
+///
+/// Written beside the target and renamed over it, so a crash or power cut
+/// mid-write leaves either the old file or the new one — never half of one,
+/// which would stop the next launch at the parse.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<()> {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    std::fs::write(&staging, text).with_context(|| format!("writing {}", staging.display()))?;
+    std::fs::rename(&staging, path).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        anyhow::Error::new(e).context(format!("replacing {}", path.display()))
+    })?;
+    Ok(())
+}
+
 /// Whether files can actually be created in a directory.
 ///
 /// Determined by trying, not by inspecting the path: on Windows the answer
@@ -356,6 +373,10 @@ pub struct Config {
     /// How long an event may drop below threshold before it is considered over.
     pub event_gap_tolerance_seconds: f32,
     pub trigger_score: f32,
+    /// Muted bands. Not part of this file: they live in `muted-bands.toml`
+    /// beside it (see [`crate::muted_bands`]) and are loaded into this field
+    /// at startup, so the rest of the program reads one configuration.
+    #[serde(skip)]
     pub ignore_bands: Vec<IgnoreBand>,
 
     // ---- triggered capture ----
@@ -640,19 +661,14 @@ impl Config {
     /// one, which would stop the next launch at the parse.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self).context("serializing config")?;
-        let mut staging = path.as_os_str().to_owned();
-        staging.push(".tmp");
-        let staging = PathBuf::from(staging);
-        std::fs::write(&staging, text)
-            .with_context(|| format!("writing config to {}", staging.display()))?;
-        std::fs::rename(&staging, path).map_err(|e| {
-            let _ = std::fs::remove_file(&staging);
-            anyhow::Error::new(e).context(format!("replacing {}", path.display()))
-        })?;
-        Ok(())
+        write_atomically(path, &text)
     }
 
     /// Reject values that would panic or silently misbehave downstream.
+    ///
+    /// `ignore_bands` is checked too, although it is loaded from its own file:
+    /// a band is used as a range downstream, and the loader is one source of
+    /// them while tests and code are another.
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(self.fft_size >= 64, "fft_size must be at least 64");
         anyhow::ensure!(
@@ -779,14 +795,28 @@ mod tests {
     fn round_trips_through_toml() {
         let mut cfg = Config::default();
         cfg.device = "endpoint-id".into();
-        cfg.ignore_bands.push(IgnoreBand {
-            low_hz: 40.0,
-            high_hz: 120.0,
-        });
 
         let text = toml::to_string_pretty(&cfg).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(cfg, back);
+    }
+
+    /// Muted bands have their own file; `config.toml` must neither carry them
+    /// nor choke on a key left over from a version that kept them there.
+    #[test]
+    fn muted_bands_are_not_part_of_this_file() {
+        let mut cfg = Config::default();
+        cfg.ignore_bands.push(IgnoreBand {
+            low_hz: 40.0,
+            high_hz: 120.0,
+        });
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!text.contains("ignore_bands"), "{text}");
+
+        let old = "ignore_bands = [{ low_hz = 40.0, high_hz = 120.0 }]\nfft_size = 2048\n";
+        let back: Config = toml::from_str(old).expect("an old key is ignored, not fatal");
+        assert!(back.ignore_bands.is_empty());
+        assert_eq!(back.fft_size, 2048);
     }
 
     #[test]
@@ -1016,7 +1046,6 @@ mod tests {
         "min_event_seconds",
         "event_gap_tolerance_seconds",
         "trigger_score",
-        "ignore_bands",
         "capture_pre_roll_seconds",
         "capture_post_roll_seconds",
         "capture_cooldown_seconds",

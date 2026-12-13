@@ -354,6 +354,9 @@ struct CompassUi {
     devices: Vec<AudioDevice>,
     /// Whether the device list was open last frame, to re-scan as it opens.
     picker_open: bool,
+    /// Where a drag to mute a band began on the waterfall, while one is in
+    /// progress. Screen y.
+    mute_drag_from: Option<f32>,
     waterfall_texture: Option<egui::TextureHandle>,
     last_waterfall: Instant,
     /// Size the waterfall image was last built at, so it is rebuilt on resize.
@@ -418,6 +421,7 @@ impl CompassUi {
                 .unwrap_or_else(|| "exports".to_string()),
             devices: device::enumerate().unwrap_or_default(),
             picker_open: false,
+            mute_drag_from: None,
             app,
             snapshot: None,
             last_snapshot: Instant::now() - Duration::from_secs(1),
@@ -682,6 +686,24 @@ impl CompassUi {
                 egui::Color32::WHITE,
             );
         }
+        // Bands already muted, shaded across the full width so it is plain
+        // which frequencies the detectors are no longer looking at. Under the
+        // axes, so the tick labels stay readable.
+        let height = rect.height() as usize;
+        for band in &self.app.config().ignore_bands {
+            if band.high_hz < scale.min_hz || band.low_hz > scale.max_hz {
+                // Off the display entirely; drawing it would be a stray line
+                // along the edge.
+                continue;
+            }
+            let top = rect.top() + scale.row(band.high_hz, height) as f32;
+            let bottom = rect.top() + scale.row(band.low_hz, height) as f32 + 1.0;
+            painter.rect_filled(
+                egui::Rect::from_x_y_ranges(rect.x_range(), top..=bottom).intersect(rect),
+                0.0,
+                egui::Color32::from_black_alpha(150),
+            );
+        }
         waterfall::draw_axes(&painter, rect, scale, window_seconds);
 
         // One clock for both kinds of outline, so they age together.
@@ -735,17 +757,99 @@ impl CompassUi {
             );
         }
 
-        // Drag vertically to mute a frequency range.
-        if response.drag_stopped()
-            && let Some(origin) = response.interact_pointer_pos()
-        {
-            let height = rect.height() as usize;
-            let a = scale.hz((origin.y - rect.top()).max(0.0) as usize, height);
-            let delta = response.drag_delta().y;
-            let b = scale.hz((origin.y - delta - rect.top()).max(0.0) as usize, height);
-            if (a - b).abs() > 1.0 {
-                self.app.mute_band(a.min(b), a.max(b));
+        self.mute_drag(ui, &response, &painter, rect, scale);
+    }
+
+    /// Drag up or down on the waterfall to mute a frequency range.
+    ///
+    /// The press position is kept from the start of the drag. On the release
+    /// frame the pointer is where the drag *ended*, and `drag_delta` is only
+    /// that frame's movement — reading both there gave a band about one pixel
+    /// tall, under the minimum, so dragging never muted anything.
+    fn mute_drag(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        scale: waterfall::FreqScale,
+    ) {
+        /// Less than this is a click or a wobble, not a band someone meant.
+        const MIN_DRAG_PX: f32 = 4.0;
+
+        // The primary button only: egui counts a drag by any button, and a
+        // right-button drag is not how anyone expects to change a setting.
+        if response.drag_started() && response.dragged_by(egui::PointerButton::Primary) {
+            self.mute_drag_from = ui.input(|i| i.pointer.press_origin()).map(|p| p.y);
+        }
+        let Some(from) = self.mute_drag_from else {
+            return;
+        };
+        if !response.dragged() && !response.drag_stopped() {
+            // The drag ended somewhere this frame never saw.
+            self.mute_drag_from = None;
+            return;
+        }
+        let Some(now) = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+        else {
+            return;
+        };
+
+        let (top, bottom) = (
+            from.min(now.y).clamp(rect.top(), rect.bottom()),
+            from.max(now.y).clamp(rect.top(), rect.bottom()),
+        );
+        let height = rect.height() as usize;
+        // The bottom edge is row `height`, one past the last row; without the
+        // clamp a drag to the edge reaches a little below the display minimum.
+        let hz_at = |y: f32| {
+            let row = ((y - rect.top()) as usize).min(height.saturating_sub(1));
+            scale.hz(row, height)
+        };
+        let (low_hz, high_hz) = (hz_at(bottom), hz_at(top));
+        let meant = bottom - top >= MIN_DRAG_PX;
+
+        if meant {
+            let band = egui::Rect::from_x_y_ranges(rect.x_range(), top..=bottom);
+            painter.rect_filled(
+                band,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(255, 90, 90, 40),
+            );
+            painter.rect_stroke(
+                band,
+                0.0,
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 120, 120)),
+                egui::StrokeKind::Inside,
+            );
+            // Above the band, or inside it when the band reaches the top —
+            // the painter clips at the panel edge and would swallow the label.
+            let (at, align) = if top - rect.top() >= 16.0 {
+                (
+                    egui::pos2(rect.center().x, top - 2.0),
+                    egui::Align2::CENTER_BOTTOM,
+                )
+            } else {
+                (
+                    egui::pos2(rect.center().x, top + 2.0),
+                    egui::Align2::CENTER_TOP,
+                )
+            };
+            painter.text(
+                at,
+                align,
+                format!("mute {low_hz:.0}–{high_hz:.0} Hz"),
+                egui::FontId::monospace(12.0),
+                egui::Color32::from_rgb(255, 150, 150),
+            );
+        }
+        if response.drag_stopped() {
+            if meant {
+                self.app.mute_band(low_hz, high_hz);
             }
+            self.mute_drag_from = None;
         }
     }
 
@@ -1632,5 +1736,140 @@ mod tests {
         // ViewportId(Id::NULL) is ROOT — the control window. Reusing it would
         // have made the overlay replace the window it is meant to accompany.
         assert_ne!(overlay_viewport_id(), egui::ViewportId::ROOT);
+    }
+
+    fn idle_gui() -> CompassUi {
+        let mut cfg = crate::config::Config::default();
+        cfg.journal_enabled = false;
+        cfg.check_for_updates = false;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let app = App::new(
+            cfg,
+            "test".into(),
+            crate::audio::capture::CaptureHandle::idle(),
+            tx,
+            rx,
+            std::env::temp_dir().join("ed-compass-ui-mute"),
+        );
+        CompassUi::new(app)
+    }
+
+    /// Press at `from_y`, move to `to_y` in small steps, release — through a
+    /// real egui context, so the frame-by-frame reporting of the pointer is
+    /// egui's own and not a guess about it. Returns the waterfall's rect.
+    fn drag_on_waterfall(gui: &mut CompassUi, from_y: f32, to_y: f32) -> egui::Rect {
+        drag_on_waterfall_with(gui, egui::PointerButton::Primary, from_y, to_y)
+    }
+
+    fn drag_on_waterfall_with(
+        gui: &mut CompassUi,
+        button: egui::PointerButton,
+        from_y: f32,
+        to_y: f32,
+    ) -> egui::Rect {
+        let ctx = egui::Context::default();
+        let scale = waterfall::FreqScale::new(200.0, 2400.0, 24_000.0);
+        let x = 300.0;
+        let press = |y: f32, pressed: bool| egui::Event::PointerButton {
+            pos: egui::pos2(x, y),
+            button,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut frames = vec![
+            vec![egui::Event::PointerMoved(egui::pos2(x, from_y))],
+            vec![press(from_y, true)],
+        ];
+        for i in 1..=10 {
+            let y = from_y + (to_y - from_y) * i as f32 / 10.0;
+            frames.push(vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
+        }
+        frames.push(vec![press(to_y, false)]);
+        frames.push(vec![]);
+
+        let mut waterfall = egui::Rect::NOTHING;
+        for (i, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(i as f64 / 30.0),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                let (response, painter) =
+                    ui.allocate_painter(egui::vec2(600.0, 400.0), egui::Sense::click_and_drag());
+                waterfall = response.rect;
+                gui.mute_drag(ui, &response, &painter, response.rect, scale);
+            });
+        }
+        waterfall
+    }
+
+    /// The reported bug: dragging on the waterfall did nothing at all.
+    #[test]
+    fn dragging_on_the_waterfall_mutes_the_band_dragged_over() {
+        let mut gui = idle_gui();
+        let rect = drag_on_waterfall(&mut gui, 150.0, 250.0);
+
+        let bands = &gui.app.config().ignore_bands;
+        assert_eq!(bands.len(), 1, "one drag, one muted band: {bands:?}");
+        let scale = waterfall::FreqScale::new(200.0, 2400.0, 24_000.0);
+        let height = rect.height() as usize;
+        let expect_high = scale.hz((150.0 - rect.top()) as usize, height);
+        let expect_low = scale.hz((250.0 - rect.top()) as usize, height);
+        let band = bands[0];
+        assert!(band.low_hz < band.high_hz, "{band:?}");
+        assert!(
+            (band.low_hz - expect_low).abs() < 20.0 && (band.high_hz - expect_high).abs() < 20.0,
+            "muted {band:?}, but the drag covered {expect_low:.0}–{expect_high:.0} Hz"
+        );
+        assert_eq!(
+            gui.mute_drag_from, None,
+            "the drag must not linger after release"
+        );
+    }
+
+    #[test]
+    fn dragging_upwards_mutes_the_same_band() {
+        let mut gui = idle_gui();
+        drag_on_waterfall(&mut gui, 250.0, 150.0);
+        let mut other = idle_gui();
+        drag_on_waterfall(&mut other, 150.0, 250.0);
+        assert_eq!(
+            gui.app.config().ignore_bands,
+            other.app.config().ignore_bands
+        );
+    }
+
+    #[test]
+    fn only_the_primary_button_mutes() {
+        let mut gui = idle_gui();
+        drag_on_waterfall_with(&mut gui, egui::PointerButton::Secondary, 150.0, 250.0);
+        drag_on_waterfall_with(&mut gui, egui::PointerButton::Middle, 150.0, 250.0);
+        assert!(gui.app.config().ignore_bands.is_empty());
+    }
+
+    /// A drag to the very bottom stops at the display minimum rather than
+    /// reaching past it.
+    #[test]
+    fn a_drag_to_the_edge_stops_at_the_display_range() {
+        let mut gui = idle_gui();
+        let rect = drag_on_waterfall(&mut gui, 150.0, 5_000.0);
+        let band = gui.app.config().ignore_bands[0];
+        assert!(
+            (band.low_hz - 200.0).abs() < 0.01,
+            "{band:?} should end at the 200 Hz display minimum (rect {rect:?})"
+        );
+    }
+
+    #[test]
+    fn a_click_or_a_wobble_mutes_nothing() {
+        let mut gui = idle_gui();
+        drag_on_waterfall(&mut gui, 200.0, 200.0);
+        drag_on_waterfall(&mut gui, 200.0, 202.0);
+        assert!(gui.app.config().ignore_bands.is_empty());
     }
 }

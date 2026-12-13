@@ -664,7 +664,7 @@ impl App {
         if let Some(engine) = self.engine.as_mut() {
             engine.set_ignore_bands(&self.cfg.ignore_bands);
         }
-        self.remember(|c| c.ignore_bands.push(band));
+        self.remember_bands();
     }
 
     pub fn clear_muted_bands(&mut self) {
@@ -672,7 +672,23 @@ impl App {
         if let Some(engine) = self.engine.as_mut() {
             engine.set_ignore_bands(&[]);
         }
-        self.remember(|c| c.ignore_bands.clear());
+        self.remember_bands();
+    }
+
+    /// Write the muted bands to their own file beside the configuration.
+    /// Reported the same way as a setting that would not save.
+    fn remember_bands(&mut self) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        let path = crate::muted_bands::path_beside(path);
+        match crate::muted_bands::save(&path, &self.cfg.ignore_bands) {
+            Ok(()) => self.settings_problem = None,
+            Err(e) => {
+                log::warn!("could not save the muted bands: {e:#}");
+                self.settings_problem = Some(format!("muted bands not saved: {e:#}"));
+            }
+        }
     }
 
     pub fn device_label(&self) -> &str {
@@ -1395,21 +1411,24 @@ mod tests {
         assert_eq!(next.detect_structure, !d.detect_structure);
         assert_eq!(next.overlay_enabled, !d.overlay_enabled);
         assert_eq!(next.spectrogram_show_excess, !d.spectrogram_show_excess);
+        // The bands have their own file, and config.toml does not carry them.
+        let bands_path = crate::muted_bands::path_beside(&path);
         assert_eq!(
-            next.ignore_bands,
+            crate::muted_bands::load(&bands_path),
             vec![IgnoreBand {
                 low_hz: 900.0,
                 high_hz: 1200.0
             }]
         );
+        assert!(next.ignore_bands.is_empty());
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("ignore_bands")
+        );
 
         app.clear_muted_bands();
-        assert!(
-            Config::load_or_create(&path)
-                .expect("reload")
-                .ignore_bands
-                .is_empty()
-        );
+        assert!(crate::muted_bands::load(&bands_path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

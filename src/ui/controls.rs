@@ -88,7 +88,7 @@ pub fn device_picker(ui: &mut egui::Ui, devices: &[AudioDevice], current: &str) 
 pub fn muted_bands(ui: &mut egui::Ui, app: &mut App) {
     let bands = app.config().ignore_bands.clone();
     if bands.is_empty() {
-        ui.weak("no muted bands");
+        ui.weak("no muted bands — drag up or down on the waterfall to mute one");
         return;
     }
     ui.horizontal_wrapped(|ui| {

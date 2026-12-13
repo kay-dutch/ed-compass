@@ -139,16 +139,21 @@ impl MorseDetector {
     }
 
     /// Feed one frame's spectrum, in dB per bin.
-    pub fn push(&mut self, spectrum_db: &[f32]) {
+    /// `muted` marks bins the user has muted; a tone there is not a tone. An
+    /// empty slice mutes nothing.
+    pub fn push(&mut self, spectrum_db: &[f32], muted: &[bool]) {
         let hi = self.hi_bin.min(spectrum_db.len());
         if self.lo_bin >= hi {
             return;
         }
         let (mut peak, mut peak_bin) = (f32::NEG_INFINITY, self.lo_bin);
-        for (offset, value) in spectrum_db[self.lo_bin..hi].iter().enumerate() {
+        for (bin, value) in (self.lo_bin..hi).zip(&spectrum_db[self.lo_bin..hi]) {
+            if muted.get(bin).copied().unwrap_or(false) {
+                continue;
+            }
             if *value > peak {
                 peak = *value;
-                peak_bin = self.lo_bin + offset;
+                peak_bin = bin;
             }
         }
         if !peak.is_finite() {
@@ -328,7 +333,7 @@ mod tests {
         for (on, seconds) in pattern {
             let frames = (seconds / FRAME_SECONDS).round().max(1.0) as usize;
             for _ in 0..frames {
-                d.push(&frame(*on));
+                d.push(&frame(*on), &[]);
             }
         }
     }
@@ -449,6 +454,23 @@ mod tests {
                 "a 3-frame dot is the frame rate, not a dot: {r:?}"
             ),
         }
+    }
+
+    /// The tone bin is muted: the detector must behave as if it were silent,
+    /// not report the muted tone.
+    #[test]
+    fn a_muted_tone_is_not_morse() {
+        let mut d = detector();
+        let bin = (111.3 / (SAMPLE_RATE as f32 / FFT as f32)) as usize;
+        let mut muted = vec![false; FFT / 2 + 1];
+        muted[bin] = true;
+        for (on, seconds) in &reference_message() {
+            let frames = (seconds / FRAME_SECONDS).round().max(1.0) as usize;
+            for _ in 0..frames {
+                d.push(&frame(*on), &muted);
+            }
+        }
+        assert!(d.evaluate().is_none(), "{:?}", d.evaluate());
     }
 
     #[test]

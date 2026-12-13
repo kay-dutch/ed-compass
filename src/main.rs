@@ -966,6 +966,8 @@ fn main() -> Result<()> {
 
     let config_path = cli.config.clone().unwrap_or_else(Config::default_path);
     let mut cfg = Config::load_or_create(&config_path)?;
+    cfg.ignore_bands =
+        ed_compass::muted_bands::load(&ed_compass::muted_bands::path_beside(&config_path));
     if let Some(device) = &cli.device {
         cfg.device = device.clone();
     }
